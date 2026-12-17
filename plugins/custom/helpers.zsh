@@ -27,9 +27,12 @@ function cybersec_syscheck() {
         print -P "%F{red}✗%f Command logging: DISABLED"
     fi
     
-    # Check for suspicious processes (optional)
-    if command -v netstat &>/dev/null; then
-        local listening=$(netstat -tuln 2>/dev/null | grep LISTEN | wc -l)
+    # Listening ports: prefer `ss` (netstat is deprecated on Linux)
+    if command -v ss &>/dev/null; then
+        local listening=$(ss -tuln 2>/dev/null | grep -c -e LISTEN)
+        print -P "%F{cyan}📡 Listening ports: $listening%f"
+    elif command -v netstat &>/dev/null; then
+        local listening=$(netstat -tuln 2>/dev/null | grep -c -e LISTEN)
         print -P "%F{cyan}📡 Listening ports: $listening%f"
     fi
     
@@ -42,13 +45,20 @@ function cybersec_syscheck() {
 
 # Quick log viewer
 function cybersec_quicklog() {
+    emulate -L zsh -o extended_glob
     local lines=${1:-20}
-    
-    if [[ -f "$CYBERSEC_LOG_FILE" ]]; then
+
+    # Validate the line count so `quicklog foo` doesn't error in tail
+    [[ $lines == <-> ]] || lines=20
+
+    # Use today's log file when the logging module is loaded (handles
+    # date rollover in long-lived shells)
+    local log_file=$CYBERSEC_LOG_FILE
+    (( $+functions[cybersec_log_file] )) && log_file=$(cybersec_log_file)
+
+    if [[ -f "$log_file" ]]; then
         print -P "\n%F{cyan}=== Last $lines commands ===%f\n"
-        tail -$lines "$CYBERSEC_LOG_FILE" | while read line; do
-            echo "$line"
-        done
+        tail -n "$lines" -- "$log_file"
     else
         print -P "%F{red}✗%f Log file not found"
     fi

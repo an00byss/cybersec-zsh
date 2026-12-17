@@ -3,30 +3,21 @@
 # ================================================================
 # Features: Timestamps, Security Indicators, Git Status, Logging
 # Author: An00byss
-# Version: 1.1 - Fixed line editing
+# Version: 1.2 - Single source of truth, ZSH_CUSTOM-aware paths
 # ================================================================
 
 # Enable required zsh options
 setopt PROMPT_SUBST
 setopt PROMPT_CR
 setopt PROMPT_SP
-autoload -Uz vcs_info
+autoload -Uz vcs_info add-zsh-hook select-word-style
 autoload -U colors && colors
 
-# ================================================================
-# COLOR SCHEME - Security-Focused Palette
-# ================================================================
-CYBERSEC_USER_COLOR="%{$fg_bold[cyan]%}"
-CYBERSEC_ROOT_COLOR="%{$fg_bold[red]%}"
-CYBERSEC_HOST_COLOR="%{$fg_bold[green]%}"
-CYBERSEC_PATH_COLOR="%{$fg_bold[blue]%}"
-CYBERSEC_GIT_COLOR="%{$fg_bold[magenta]%}"
-CYBERSEC_TIME_COLOR="%{$fg_bold[yellow]%}"
-CYBERSEC_ERROR_COLOR="%{$fg_bold[red]%}"
-CYBERSEC_SUCCESS_COLOR="%{$fg_bold[green]%}"
-CYBERSEC_WARN_COLOR="%{$fg_bold[yellow]%}"
-CYBERSEC_INFO_COLOR="%{$fg[white]%}"
-CYBERSEC_RESET="%{$reset_color%}"
+# zsh/datetime gives us strftime without forking `date`
+zmodload zsh/datetime 2>/dev/null || true
+
+# Base install directory (honors ZSH_CUSTOM, falls back to the default)
+CYBERSEC_HOME="${ZSH_CUSTOM:-$HOME/.zsh/cybersec}"
 
 # ================================================================
 # SECURITY INDICATORS
@@ -60,7 +51,10 @@ fi
 # ================================================================
 # GIT CONFIGURATION
 # ================================================================
-zstyle ':vcs_info:*' enable git svn
+# Only git is enabled: svn support adds prompt latency and is rarely
+# needed. Note that check-for-changes is expensive on very large repos;
+# set it to false if prompts feel slow there.
+zstyle ':vcs_info:*' enable git
 zstyle ':vcs_info:*' check-for-changes true
 zstyle ':vcs_info:*' stagedstr "%{$fg_bold[green]%}●%{$reset_color%}"
 zstyle ':vcs_info:*' unstagedstr "%{$fg_bold[yellow]%}●%{$reset_color%}"
@@ -94,17 +88,17 @@ function cybersec_connection_type() {
 # ================================================================
 function cybersec_security_status() {
     local sec_status=""
-    
+
     # Check if running in privileged mode
     if [[ $EUID -eq 0 ]]; then
         sec_status+="%{$fg_bold[red]%}${CYBERSEC_ALERT_SYMBOL}%{$reset_color%} "
     fi
-    
+
     # Check if history logging is enabled
     if [[ -n "$CYBERSEC_LOGGING_ENABLED" ]] && [[ "$CYBERSEC_LOGGING_ENABLED" == "true" ]]; then
         sec_status+="%{$fg_bold[green]%}${CYBERSEC_SHIELD_SYMBOL}%{$reset_color%}"
     fi
-    
+
     print -n "$sec_status"
 }
 
@@ -113,28 +107,28 @@ function cybersec_security_status() {
 # ================================================================
 function cybersec_preexec() {
     CYBERSEC_CMD_START_TIME=$SECONDS
-    CYBERSEC_CMD_TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
+    CYBERSEC_CMD_TIMESTAMP=$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
 }
 
 function cybersec_precmd() {
     local exit_code=$?
     CYBERSEC_LAST_EXIT_CODE=$exit_code
-    
+
     # Calculate command execution time
     if [[ -n "$CYBERSEC_CMD_START_TIME" ]]; then
         local elapsed=$(($SECONDS - $CYBERSEC_CMD_START_TIME))
-        
+
         if [[ $elapsed -gt 0 ]]; then
             CYBERSEC_EXEC_TIME="%{$fg_bold[yellow]%}⏱${elapsed}s%{$reset_color%}"
         else
             CYBERSEC_EXEC_TIME=""
         fi
-        
+
         unset CYBERSEC_CMD_START_TIME
     else
         CYBERSEC_EXEC_TIME=""
     fi
-    
+
     # Update VCS info
     vcs_info
 }
@@ -179,88 +173,92 @@ function cybersec_user_host() {
 # BACKGROUND JOBS INDICATOR
 # ================================================================
 function cybersec_jobs_indicator() {
-    local job_count=$(jobs | wc -l | tr -d ' ')
-    if [[ $job_count -gt 0 ]]; then
+    # ${#jobstates} avoids forking `jobs | wc -l` on every prompt render
+    local job_count=${#jobstates}
+    if (( job_count > 0 )); then
         print -n "%{$fg_bold[yellow]%}⚙${job_count}%{$reset_color%} "
     fi
 }
 
 # ================================================================
-# COMPACT PROMPT CONSTRUCTION (Single line for better editing)
+# PROMPT CONSTRUCTION
 # ================================================================
-
-# Option 1: Compact single-line prompt (RECOMMENDED for long commands)
-if [[ "$CYBERSEC_COMPACT_MODE" == "true" ]]; then
-    PROMPT='$(cybersec_timestamp) $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status) $(cybersec_current_dir) ${vcs_info_msg_0_} $(cybersec_jobs_indicator)${CYBERSEC_EXEC_TIME}
+# Extracted into a function so cybersec_prompt_mode can rebuild the
+# prompt without re-sourcing this file (which would re-run the plugin
+# loader, banners, and hook registration).
+function cybersec_build_prompt() {
+    # Option 1: Compact single-line prompt (RECOMMENDED for long commands)
+    if [[ "$CYBERSEC_COMPACT_MODE" == "true" ]]; then
+        PROMPT='$(cybersec_timestamp) $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status) $(cybersec_current_dir) ${vcs_info_msg_0_} $(cybersec_jobs_indicator)${CYBERSEC_EXEC_TIME}
 $(cybersec_privilege_indicator) ${CYBERSEC_CMD_SYMBOL} '
 
-# Option 2: Two-line prompt (better readability, good editing)
-elif [[ "$CYBERSEC_TWOLINES" == "true" ]]; then
-    # First line with info
-    PROMPT='%{$fg[cyan]%}┌─%{$reset_color%}[$(cybersec_timestamp)] $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status) $(cybersec_current_dir) ${vcs_info_msg_0_}
+    # Option 2: Two-line prompt (better readability, good editing)
+    elif [[ "$CYBERSEC_TWOLINES" == "true" ]]; then
+        PROMPT='%{$fg[cyan]%}┌─%{$reset_color%}[$(cybersec_timestamp)] $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status) $(cybersec_current_dir) ${vcs_info_msg_0_}
 %{$fg[cyan]%}└─%{$reset_color%}$(cybersec_privilege_indicator) ${CYBERSEC_CMD_SYMBOL} '
 
-# Option 3: Original three-line prompt (most info, can affect editing)
-else
-    PROMPT='%{$fg[cyan]%}╭─%{$reset_color%}[$(cybersec_timestamp)] $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status)
+    # Option 3: Original three-line prompt (most info, can affect editing)
+    else
+        PROMPT='%{$fg[cyan]%}╭─%{$reset_color%}[$(cybersec_timestamp)] $(cybersec_user_host) $(cybersec_connection_type) $(cybersec_security_status)
 %{$fg[cyan]%}├─%{$reset_color%}$(cybersec_current_dir) ${vcs_info_msg_0_} $(cybersec_jobs_indicator)${CYBERSEC_EXEC_TIME}
 %{$fg[cyan]%}╰─%{$reset_color%}$(cybersec_privilege_indicator) %{$reset_color%}'
-fi
+    fi
 
-# Right prompt: Return status
-RPROMPT='$(cybersec_return_status)'
+    # Right prompt: Return status
+    RPROMPT='$(cybersec_return_status)'
+}
+
+cybersec_build_prompt
 
 # ================================================================
 # ZLE WIDGETS FOR BETTER EDITING (FIX FOR CTRL+ARROW)
 # ================================================================
 
-# Ensure ZLE is properly initialized
-autoload -Uz select-word-style
+# Ensure ZLE word style is initialized (once)
 select-word-style bash
 
-# Fix word movements
-autoload -U select-word-style
-select-word-style bash
+# Enhanced line editing keybindings. Enabled by default; set
+# CYBERSEC_FIX_KEYBINDINGS=false before loading the theme to opt out.
+if [[ "${CYBERSEC_FIX_KEYBINDINGS:-true}" == "true" ]]; then
+    # Bind keys for better navigation
+    bindkey '^[[1;5C' forward-word                    # Ctrl+Right
+    bindkey '^[[1;5D' backward-word                   # Ctrl+Left
+    bindkey '^[[3~' delete-char                       # Delete
+    bindkey '^[[H' beginning-of-line                  # Home
+    bindkey '^[[F' end-of-line                        # End
+    bindkey '^[[5~' up-line-or-history               # Page Up
+    bindkey '^[[6~' down-line-or-history             # Page Down
 
-# Bind keys for better navigation
-#bindkey '^[[1;5C' forward-word                    # Ctrl+Right
-#bindkey '^[[1;5D' backward-word                   # Ctrl+Left
-#bindkey '^[[3~' delete-char                       # Delete
-#bindkey '^[[H' beginning-of-line                  # Home
-#bindkey '^[[F' end-of-line                        # End
-#bindkey '^[[5~' up-line-or-history               # Page Up
-#bindkey '^[[6~' down-line-or-history             # Page Down
+    # Alternative bindings for different terminal emulators
+    bindkey '^[OC' forward-word                       # Ctrl+Right (alt)
+    bindkey '^[OD' backward-word                      # Ctrl+Left (alt)
+    bindkey '^[[1;2C' forward-word                    # Shift+Right
+    bindkey '^[[1;2D' backward-word                   # Shift+Left
 
-# Alternative bindings for different terminal emulators
-#bindkey '^[OC' forward-word                       # Ctrl+Right (alt)
-#bindkey '^[OD' backward-word                      # Ctrl+Left (alt)
-#bindkey '^[[1;2C' forward-word                    # Shift+Right
-#bindkey '^[[1;2D' backward-word                   # Shift+Left
-
-# Emacs-style navigation (backup)
-#bindkey '^F' forward-word
-#bindkey '^B' backward-word
-#bindkey '^A' beginning-of-line
-#bindkey '^E' end-of-line
-#bindkey '^K' kill-line
-#bindkey '^U' backward-kill-line
+    # Emacs-style navigation (backup)
+    bindkey '^F' forward-word
+    bindkey '^B' backward-word
+    bindkey '^A' beginning-of-line
+    bindkey '^E' end-of-line
+    bindkey '^K' kill-line
+    bindkey '^U' backward-kill-line
+fi
 
 # ================================================================
 # HOOK REGISTRATION
 # ================================================================
-autoload -Uz add-zsh-hook
 add-zsh-hook preexec cybersec_preexec
 add-zsh-hook precmd cybersec_precmd
 
 # ================================================================
 # PLUGIN SUPPORT INITIALIZATION
 # ================================================================
-# Define plugin directories
+# Define plugin directories (derived from CYBERSEC_HOME / ZSH_CUSTOM)
 typeset -A CYBERSEC_PLUGIN_DIRS
 CYBERSEC_PLUGIN_DIRS=(
-    core    "$HOME/.zsh/cybersec/plugins/core"
-    custom  "$HOME/.zsh/cybersec/plugins/custom"
-    security "$HOME/.zsh/cybersec/plugins/security"
+    core    "$CYBERSEC_HOME/plugins/core"
+    custom  "$CYBERSEC_HOME/plugins/custom"
+    security "$CYBERSEC_HOME/plugins/security"
 )
 
 # Create plugin directories if they don't exist
@@ -276,7 +274,7 @@ function cybersec_load_plugin() {
     local plugin_type=${2:-custom}
     local plugin_dir=${CYBERSEC_PLUGIN_DIRS[$plugin_type]}
     local plugin_file="${plugin_dir}/${plugin_name}.zsh"
-    
+
     if [[ -f "$plugin_file" ]]; then
         source "$plugin_file"
         print -P "%F{green}✓%f Loaded plugin: $plugin_name"
@@ -292,11 +290,11 @@ function cybersec_load_plugin() {
 function cybersec_list_plugins() {
     echo "=== CyberSec Plugins ==="
     echo ""
-    
+
     for type in ${(k)CYBERSEC_PLUGIN_DIRS}; do
         local plugin_dir=${CYBERSEC_PLUGIN_DIRS[$type]}
         echo "[$type]"
-        
+
         if [[ -d "$plugin_dir" ]]; then
             local plugin_count=0
             for plugin in "$plugin_dir"/*.zsh(N); do
@@ -305,7 +303,7 @@ function cybersec_list_plugins() {
                     ((plugin_count++))
                 fi
             done
-            
+
             if [[ $plugin_count -eq 0 ]]; then
                 echo "  (no plugins)"
             fi
@@ -318,12 +316,12 @@ function cybersec_list_plugins() {
 
 function cybersec_reload_plugins() {
     echo "Reloading CyberSec plugins..."
-    
+
     # Reload core plugins
     for plugin in ${CYBERSEC_PLUGIN_DIRS[core]}/*.zsh(N); do
         [[ -f "$plugin" ]] && source "$plugin"
     done
-    
+
     print -P "%F{green}✓%f Plugins reloaded"
 }
 
@@ -332,7 +330,7 @@ function cybersec_reload_plugins() {
 # ================================================================
 function cybersec_prompt_mode() {
     local mode=${1:-help}
-    
+
     case $mode in
         compact)
             export CYBERSEC_COMPACT_MODE=true
@@ -368,21 +366,23 @@ function cybersec_prompt_mode() {
             return
             ;;
     esac
-    
-    # Reload theme
-    source ~/.zsh/cybersec/themes/cybersec.zsh-theme
+
+    # Rebuild the prompt in place (no re-sourcing, no repeated side effects)
+    cybersec_build_prompt
 }
 
 # ================================================================
-# AUTO-LOAD CORE PLUGINS
+# AUTO-LOAD PLUGINS (core first, then custom)
 # ================================================================
-if [[ -d "${CYBERSEC_PLUGIN_DIRS[core]}" ]]; then
-    for plugin in ${CYBERSEC_PLUGIN_DIRS[core]}/*.zsh(N); do
-        if [[ -f "$plugin" ]]; then
-            source "$plugin"
-        fi
-    done
-fi
+for type in core custom; do
+    if [[ -d "${CYBERSEC_PLUGIN_DIRS[$type]}" ]]; then
+        for plugin in ${CYBERSEC_PLUGIN_DIRS[$type]}/*.zsh(N); do
+            if [[ -f "$plugin" ]]; then
+                source "$plugin"
+            fi
+        done
+    fi
+done
 
 # ================================================================
 # THEME INFO
@@ -390,7 +390,7 @@ fi
 function cybersec_theme_info() {
     print -P ""
     print -P "%F{cyan}╔════════════════════════════════════════════╗%f"
-    print -P "%F{cyan}║%f    %F{green}CyberSec ZSH Theme v1.1%f            %F{cyan}║%f"
+    print -P "%F{cyan}║%f    %F{green}CyberSec ZSH Theme v1.2%f            %F{cyan}║%f"
     print -P "%F{cyan}╠════════════════════════════════════════════╣%f"
     print -P "%F{cyan}║%f  Features:                                %F{cyan}║%f"
     print -P "%F{cyan}║%f    ${CYBERSEC_SHIELD_SYMBOL}  Security Status Indicators         %F{cyan}║%f"

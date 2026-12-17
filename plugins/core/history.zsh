@@ -26,9 +26,9 @@ setopt HIST_IGNORE_SPACE         # Don't record entries starting with space
 setopt HIST_SAVE_NO_DUPS         # Don't write duplicate entries to history file
 setopt HIST_REDUCE_BLANKS        # Remove superfluous blanks before recording
 setopt HIST_VERIFY               # Show command with history expansion before running
-setopt INC_APPEND_HISTORY        # Write to history file immediately
+# SHARE_HISTORY implies INC_APPEND_HISTORY (and makes APPEND_HISTORY
+# redundant), so only SHARE_HISTORY is needed here.
 setopt SHARE_HISTORY             # Share history between all sessions
-setopt APPEND_HISTORY            # Append to history file
 setopt HIST_NO_STORE             # Don't store history commands
 
 # ================================================================
@@ -52,7 +52,10 @@ function cybersec_auto_backup_history() {
     local backup_marker="$CYBERSEC_HISTORY_BACKUP_DIR/.last_backup"
     
     if [[ ! -f "$backup_marker" ]] || [[ "$(cat $backup_marker 2>/dev/null)" != "$today" ]]; then
-        cybersec_backup_history
+        # Skip quietly on first run when no history file exists yet
+        if [[ -f "$HISTFILE" ]]; then
+            cybersec_backup_history
+        fi
         echo "$today" > "$backup_marker"
     fi
 }
@@ -91,13 +94,15 @@ function cybersec_history_search() {
         return 1
     fi
     
-    grep -i "$term" "$HISTFILE" 2>/dev/null | tail -20
+    # -e protects terms that start with '-'; -- ends option parsing
+    grep -i -e "$term" -- "$HISTFILE" 2>/dev/null | tail -20
 }
 
 # ================================================================
 # HISTORY FORENSICS
 # ================================================================
 function cybersec_history_timeline() {
+    emulate -L zsh -o extended_glob
     local days=${1:-1}
     
     echo "=== Command Timeline (Last $days days) ==="
@@ -111,9 +116,12 @@ function cybersec_history_timeline() {
     fi
     
     while IFS=';' read -r timestamp command; do
-        # Extract timestamp (remove leading colon if present)
+        # Extract timestamp: EXTENDED_HISTORY lines look like
+        #   ': 1700000000:0;command'
+        # Drop the leading ': ' and the trailing ':<duration>' field.
         timestamp=${timestamp#*:}
-        timestamp=${timestamp## }
+        timestamp=${timestamp##[[:space:]]#}
+        timestamp=${timestamp%%:*}
         
         if [[ $timestamp =~ ^[0-9]+$ ]] && [[ $timestamp -ge $start_date ]]; then
             # Format timestamp
@@ -132,20 +140,30 @@ function cybersec_history_timeline() {
 # SENSITIVE DATA PROTECTION
 # ================================================================
 # Function to remove sensitive commands from history
+#
+# WARNING: with SHARE_HISTORY active, other running shells hold history
+# in memory and will re-append/rewrite $HISTFILE, resurrecting removed
+# entries. For reliable results, close all other zsh sessions first;
+# this function re-reads the file with `fc -R` afterwards.
 function cybersec_sanitize_history() {
     local temp_file=$(mktemp)
     local backup_file="${CYBERSEC_HISTORY_BACKUP_DIR}/pre_sanitize_$(date +%Y%m%d_%H%M%S).bak"
-    
+
     # Backup before sanitizing
     cp "$HISTFILE" "$backup_file"
-    
-    # Remove lines containing sensitive patterns
-    grep -viE "(password|passwd|token|secret|key|api.?key)" "$HISTFILE" > "$temp_file" 2>/dev/null
-    
+
+    # Remove lines containing sensitive patterns. -w matches whole
+    # words only, so 'ssh-keygen', 'monkey' etc. are NOT removed.
+    grep -viwE "password|passwd|token|secret|api[-_]?key" -- "$HISTFILE" > "$temp_file" 2>/dev/null
+
     # Replace history file
     mv "$temp_file" "$HISTFILE"
-    
+
+    # Re-read the sanitized file into the current session
+    fc -R "$HISTFILE" 2>/dev/null
+
     print -P "%F{green}✓%f History sanitized. Backup saved to: $backup_file"
+    print -P "%F{yellow}⚠%f Note: other open shells may re-add old entries; close them and re-run if needed."
 }
 
 # ================================================================
