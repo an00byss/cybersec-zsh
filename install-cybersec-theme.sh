@@ -3,12 +3,24 @@
 # CYBERSEC ZSH THEME INSTALLER
 # ================================================================
 
-set -e
+set -euo pipefail
 
 echo "================================================"
 echo "  CyberSec ZSH Theme Installation"
 echo "================================================"
 echo ""
+
+# ---------------------------------------------------------------
+# Prerequisites
+# ---------------------------------------------------------------
+if ! command -v zsh &> /dev/null; then
+    echo "[!] ERROR: zsh is not installed."
+    echo "    Install it first, e.g.: sudo apt install zsh"
+    exit 1
+fi
+
+# Resolve the repo directory (where this script lives)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Configuration
 INSTALL_DIR="$HOME/.zsh/cybersec"
@@ -34,16 +46,35 @@ echo "    Plugins: $PLUGIN_DIR"
 echo "    Logs: $LOG_DIR"
 echo ""
 
+# ---------------------------------------------------------------
+# Install theme and plugins from this repo
+# ---------------------------------------------------------------
+echo "[+] Installing theme and plugins..."
+install -m 600 "$SCRIPT_DIR/themes/cybersec.zsh-theme" "$THEME_DIR/cybersec.zsh-theme"
+install -m 600 "$SCRIPT_DIR"/plugins/core/*.zsh "$PLUGIN_DIR/core/"
+if compgen -G "$SCRIPT_DIR/plugins/custom/*.zsh" > /dev/null; then
+    install -m 600 "$SCRIPT_DIR"/plugins/custom/*.zsh "$PLUGIN_DIR/custom/"
+fi
+echo "    Theme:   $THEME_DIR/cybersec.zsh-theme"
+echo "    Plugins: $PLUGIN_DIR/core/, $PLUGIN_DIR/custom/"
+echo ""
+
 # Backup existing .zshrc
 if [[ -f "$HOME/.zshrc" ]]; then
     echo "[+] Backing up existing .zshrc..."
     cp "$HOME/.zshrc" "$HOME/.zshrc.backup.$(date +%Y%m%d_%H%M%S)"
 fi
 
-# Add configuration to .zshrc
-echo "[+] Configuring .zshrc..."
+# ---------------------------------------------------------------
+# Add configuration to .zshrc (idempotent)
+# ---------------------------------------------------------------
+ZSHRC_MARKER="CYBERSEC ZSH THEME CONFIGURATION"
 
-cat >> "$HOME/.zshrc" << 'EOF'
+if [[ -f "$HOME/.zshrc" ]] && grep -q "$ZSHRC_MARKER" "$HOME/.zshrc"; then
+    echo "[+] .zshrc already configured (marker found) - skipping append"
+else
+    echo "[+] Configuring .zshrc..."
+    cat >> "$HOME/.zshrc" << 'EOF'
 
 # ================================================================
 # CYBERSEC ZSH THEME CONFIGURATION
@@ -61,16 +92,21 @@ source "$ZSH_CUSTOM/themes/cybersec.zsh-theme"
 
 # ================================================================
 EOF
+fi
 
+echo ""
 echo "[+] Installation complete!"
 echo ""
 echo "================================================"
 echo "  Next Steps:"
 echo "================================================"
-echo "1. Copy the theme files to: $THEME_DIR"
-echo "2. Copy plugin files to: $PLUGIN_DIR/core/"
-echo "3. Restart your terminal or run: source ~/.zshrc"
-echo "4. Check logs in: $LOG_DIR"
+echo "1. Restart your terminal or run: source ~/.zshrc"
+echo "2. Check logs in: $LOG_DIR"
+if [[ "$SHELL" != */zsh ]]; then
+    echo ""
+    echo "NOTE: your login shell is '$SHELL', not zsh."
+    echo "      To make zsh your default shell, run:"
+    echo "        chsh -s $(command -v zsh)"
+fi
 echo ""
 echo "================================================"
-
